@@ -2,7 +2,7 @@
 // 一度開いたときにアプリの部品をスマホの中にしまっておき、次からはそれを使って開きます。
 // アプリを作り直したときは、下の VERSION の数字を1つ上げてください。
 
-const VERSION = "v3";
+const VERSION = "v4";
 const CACHE = "suion-log-" + VERSION;
 const FILES = [
   "./",

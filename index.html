@@ -137,6 +137,31 @@
   }
   .send-now:active { background: #e3eef2; }
   .send-now:disabled { opacity: .5; }
+  .tabs {
+    display: flex; background: var(--main);
+    position: sticky; top: 0; z-index: 5;
+  }
+  .tab {
+    flex: 1; height: 46px; border: none; background: none;
+    color: rgba(255,255,255,.75); font-size: 16px; font-weight: 600;
+    border-bottom: 3px solid transparent; cursor: pointer;
+  }
+  .tab.on { color: #fff; border-bottom-color: #fff; }
+  .tbl { width: 100%; border-collapse: collapse; font-size: 15px; }
+  .tbl th {
+    font-size: 12px; color: var(--sub); font-weight: 600;
+    padding: 4px 2px; border-bottom: 2px solid var(--line);
+  }
+  .tbl td {
+    text-align: center; padding: 7px 2px;
+    border-bottom: 1px solid var(--line);
+    font-variant-numeric: tabular-nums;
+  }
+  .tbl td.when { text-align: left; font-size: 13px; line-height: 1.3; white-space: nowrap; }
+  .tbl td.when small { color: var(--sub); font-size: 11px; display: block; }
+  .tbl td.room { color: var(--main-dark); font-weight: 600; }
+  .tbl tr.pending td { background: var(--warn-bg); }
+  .tbl tr.pending small { color: var(--warn); }
 </style>
 </head>
 <body>
@@ -149,7 +174,13 @@
   </div>
 </header>
 
+<nav class="tabs">
+  <button type="button" class="tab on" data-tab="rec">記録する</button>
+  <button type="button" class="tab" data-tab="all">みんなの記録</button>
+</nav>
+
 <main>
+<div id="tab-rec">
   <section class="card">
     <h2>今の温度を記録</h2>
     <div class="now" id="now"></div>
@@ -183,6 +214,19 @@
     </div>
     <p class="hint">記録をみんなの表に送るための合言葉です。この端末で一度入れれば、次からは不要です。</p>
   </section>
+</div>
+
+<div id="tab-all" hidden>
+  <section class="card">
+    <h2>みんなの記録(新しい順)</h2>
+    <div class="send-row">
+      <span id="all-status" class="send-status"></span>
+      <button type="button" id="all-reload" class="send-now">読み込む</button>
+    </div>
+    <div id="all-list"></div>
+    <p class="hint">新しい100件まで表示します。それより前の記録はスプレッドシートで見られます。<br>電波がないときは、前に読み込んだ記録を表示します。</p>
+  </section>
+</div>
 </main>
 
 <script>
@@ -202,6 +246,8 @@ const SEND_URL = "https://script.google.com/macros/s/AKfycbyPKGOYLU1QxY10092KyEr
 const STORE_KEY = "suion-log-records";
 const NAME_KEY  = "suion-log-name";
 const PASS_KEY  = "suion-log-pass";
+const SHARED_KEY = "suion-log-shared"; // 最後に読み込んだ「みんなの記録」
+const SHARED_MAX = 100;
 const KEEP_SENT = 1000; // 送信済みの記録を端末に残しておく件数
 const SHOW_MAX  = 30; // 画面に出す件数
 
@@ -444,6 +490,7 @@ async function sendPending() {
       if (ok.size === 0) break; // 受け取ってもらえなかった記録が残っている
     }
     const left = loadRecords().filter(r => !r.sent).length;
+    if (isAllTabOpen()) refreshShared();
     if (left === 0) setSendStatus("すべて送信済みです", "ok");
     else setSendStatus(`${left}件が送れていません。あとでもう一度送ります`, "err");
   } catch (e) {
@@ -464,6 +511,99 @@ function trimSent(list) {
 sendNowBtn.addEventListener("click", sendPending);
 // 開いている間は1分ごとにも確かめる(電波の表示があてにならない場所のため)
 setInterval(sendPending, 60000);
+
+// ===== みんなの記録 =====
+const allStatusEl = document.getElementById("all-status");
+const allReloadBtn = document.getElementById("all-reload");
+
+function isAllTabOpen() {
+  return !document.getElementById("tab-all").hidden;
+}
+function loadShared() {
+  try { return JSON.parse(localStorage.getItem(SHARED_KEY)); }
+  catch (e) { return null; }
+}
+function setAllStatus(text, kind) {
+  allStatusEl.textContent = text;
+  allStatusEl.className = "send-status " + (kind || "");
+}
+
+let loadingShared = false;
+async function refreshShared() {
+  if (loadingShared) return;
+  const key = localStorage.getItem(PASS_KEY) || "";
+  if (!key) { setAllStatus("「記録する」の下の「設定」で合言葉を入れてください", "err"); renderShared(); return; }
+  if (!navigator.onLine) { setAllStatus("電波がないため、前に読み込んだ記録です", ""); renderShared(); return; }
+
+  loadingShared = true;
+  allReloadBtn.disabled = true;
+  setAllStatus("読み込み中…", "");
+  try {
+    const data = await callServer({ action: "list", key: key, limit: SHARED_MAX });
+    if (data && data.ok) {
+      localStorage.setItem(SHARED_KEY, JSON.stringify({ at: new Date().toISOString(), records: data.records }));
+      setAllStatus("", "");
+    } else if (data && data.error === "wrong_key") {
+      setAllStatus("合言葉がちがいます。「設定」を確かめてください", "err");
+    } else {
+      setAllStatus("読み込めませんでした", "err");
+    }
+  } catch (e) {
+    setAllStatus("読み込めませんでした。前に読み込んだ記録です", "err");
+  } finally {
+    loadingShared = false;
+    allReloadBtn.disabled = false;
+    renderShared();
+  }
+}
+
+function renderShared() {
+  const shared = loadShared();
+  const inShared = new Set(shared ? shared.records.map(r => r.id) : []);
+  // この端末でまだ送れていない記録も、印をつけて一緒に並べる
+  const mine = loadRecords()
+    .filter(r => !r.sent && !inShared.has(r.id))
+    .map(r => Object.assign({}, r, { pending: true }));
+  const rows = mine.concat(shared ? shared.records : [])
+    .sort((a, b) => (a.time < b.time ? 1 : -1));
+
+  if (shared && !allStatusEl.textContent) {
+    setAllStatus("最終更新 " + fmtTime(shared.at), "");
+  }
+  const listEl = document.getElementById("all-list");
+  if (rows.length === 0) {
+    listEl.innerHTML = '<p class="empty">' + (shared ? "まだ記録はありません。" : "「読み込む」を押してください。") + "</p>";
+    return;
+  }
+  const head = "<tr><th>日時</th>" + ITEMS.map(i => `<th>${i.key === "room" ? "室温" : i.key}</th>`).join("") + "</tr>";
+  const body = rows.map(r => {
+    const sub = r.pending ? "未送信" : escapeHtml(r.who || "");
+    const cells = ITEMS.map(i => {
+      const v = r.values[i.key];
+      return `<td${i.key === "room" ? ' class="room"' : ""}>${v === null || v === undefined ? "−" : v}</td>`;
+    }).join("");
+    return `<tr${r.pending ? ' class="pending"' : ""}><td class="when">${fmtTime(r.time)}<small>${sub}</small></td>${cells}</tr>`;
+  }).join("");
+  listEl.innerHTML = `<table class="tbl"><thead>${head}</thead><tbody>${body}</tbody></table>`;
+}
+
+allReloadBtn.addEventListener("click", refreshShared);
+
+// ===== 画面の切りかえ =====
+document.querySelector(".tabs").addEventListener("click", e => {
+  const btn = e.target.closest(".tab");
+  if (!btn) return;
+  document.querySelectorAll(".tab").forEach(b => b.classList.toggle("on", b === btn));
+  const all = btn.dataset.tab === "all";
+  document.getElementById("tab-rec").hidden = all;
+  document.getElementById("tab-all").hidden = !all;
+  window.scrollTo(0, 0);
+  if (all) { setAllStatus("", ""); renderShared(); refreshShared(); }
+});
+window.addEventListener("online", () => { if (isAllTabOpen()) refreshShared(); });
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && isAllTabOpen()) refreshShared();
+});
 
 // ===== 合言葉の設定 =====
 const passEl = document.getElementById("pass");
